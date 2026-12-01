@@ -15,6 +15,7 @@ json-null ::= "null"
 '''
 
 SCALARS = {"string", "integer", "number", "boolean", "null"}
+MAX_ITEM_BOUND = 2000
 
 
 def reject_constant(value):
@@ -86,9 +87,7 @@ class SchemaGrammar:
             self.check_keys(schema, {"type"})
             return f"json-{kind}"
         if kind == "array":
-            self.check_keys(schema, {"type", "items"})
-            item = self.compile(schema.get("items", {}), depth + 1)
-            return self.rule(f'"[" ws ({item} ws ("," ws {item} ws)*)? "]"')
+            return self.array_rule(schema, depth)
         if kind == "object":
             return self.object_rule(schema, depth)
         raise ValueError(f"Unsupported type: {kind}.")
@@ -98,6 +97,36 @@ class SchemaGrammar:
         extra = schema.keys() - allowed
         if extra:
             raise ValueError(f"Unsupported keywords: {', '.join(sorted(extra))}.")
+
+    @staticmethod
+    def item_bound(schema, key, default):
+        if key not in schema:
+            return default
+        value = schema[key]
+        if isinstance(value, JsonNumber) and value.text.lstrip("-").isdigit():
+            if len(value.text) <= len(str(MAX_ITEM_BOUND)):
+                count = int(value.text)
+                if 0 <= count <= MAX_ITEM_BOUND:
+                    return count
+        raise ValueError(f"{key} must be an integer between 0 and {MAX_ITEM_BOUND}.")
+
+    def array_rule(self, schema, depth):
+        self.check_keys(schema, {"type", "items", "minItems", "maxItems"})
+        minimum = self.item_bound(schema, "minItems", 0)
+        maximum = self.item_bound(schema, "maxItems", None)
+        if maximum is not None and maximum < minimum:
+            raise ValueError("maxItems must be greater than or equal to minItems.")
+        item = self.compile(schema.get("items", {}), depth + 1)
+        if maximum == 0:
+            return self.rule('"[" ws "]"')
+
+        # A nonempty array starts with one item, then repeats comma-item pairs.
+        lower = max(0, minimum - 1)
+        upper = "" if maximum is None else maximum - 1
+        entries = f'{item} ws ("," ws {item} ws){{{lower},{upper}}}'
+        if minimum == 0:
+            entries = f"({entries})?"
+        return self.rule(f'"[" ws {entries} "]"')
 
     def object_rule(self, schema, depth):
         self.check_keys(schema, {"type", "properties", "required", "additionalProperties"})
@@ -111,6 +140,8 @@ class SchemaGrammar:
             raise ValueError("required must list declared properties without duplicates.")
         if not isinstance(schema.get("additionalProperties", False), bool):
             raise ValueError("additionalProperties must be a boolean.")
+        if schema.get("additionalProperties"):
+            raise ValueError("additionalProperties: true is unsupported. Use false for a closed object.")
 
         # Track whether a property has already been emitted, which determines
         # whether the next property needs a leading comma.

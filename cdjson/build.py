@@ -1,4 +1,4 @@
-"""Build the native JSON extension from a local LFM3ngine checkout."""
+"""Build the standard engine module from a local LFM3ngine checkout."""
 
 import argparse
 from contextlib import contextmanager
@@ -10,10 +10,9 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
-PACKAGE = Path(__file__).resolve().parent
-ROOT = PACKAGE.parent
+ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".build"
-LIBRARY = BUILD / "LFM3ngine-csjson.so"
+LIBRARY = BUILD / "native" / "LFM3ngine-engine.so"
 SOURCE_PATH = BUILD / "engine-source"
 
 
@@ -36,30 +35,15 @@ def prepare_build(source: Path):
             for name in ("src", "cmake", "third_party"):
                 shutil.copytree(source / name, assembled / name)
             shutil.copyfile(source / "CMakeLists.txt", assembled / "CMakeLists.txt")
-            try:
-                subprocess.run(
-                    ["git", "apply", str(PACKAGE / "native/grammar.patch")], cwd=assembled, check=True
-                )
-            except subprocess.CalledProcessError as error:
-                raise RuntimeError("The checkout is incompatible with the extension. Use LFM3ngine commit a94b8c3.") from error
-            shutil.copyfile(PACKAGE / "native/bridge.c", assembled / "src/bridge.c")
-            with (assembled / "CMakeLists.txt").open("a") as cmake:
-                cmake.write("""
-add_library(LFM3ngine-csjson MODULE src/bridge.c)
-target_link_libraries(LFM3ngine-csjson PRIVATE mini-engine)
-target_compile_options(LFM3ngine-csjson PRIVATE -Wall -Wextra -Wpedantic)
-target_link_options(LFM3ngine-csjson PRIVATE LINKER:--exclude-libs,ALL)
-set_target_properties(LFM3ngine-csjson PROPERTIES PREFIX ""
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/native")
-""")
-                probe = ROOT / "tests/native/grammar_probe.cpp"
-                if probe.is_file():
-                    shutil.copyfile(probe, assembled / "src/grammar_probe.cpp")
+            probe = ROOT / "tests/native/grammar_probe.cpp"
+            if probe.is_file():
+                shutil.copyfile(probe, assembled / "src/grammar_probe.cpp")
+                with (assembled / "CMakeLists.txt").open("a") as cmake:
                     cmake.write("""
-add_library(csjson-grammar-probe MODULE EXCLUDE_FROM_ALL src/grammar_probe.cpp)
-target_include_directories(csjson-grammar-probe PRIVATE "${llama_cpp_SOURCE_DIR}/src")
-target_link_libraries(csjson-grammar-probe PRIVATE llama)
-set_target_properties(csjson-grammar-probe PROPERTIES PREFIX "")
+add_library(cdjson-grammar-probe MODULE EXCLUDE_FROM_ALL src/grammar_probe.cpp)
+target_include_directories(cdjson-grammar-probe PRIVATE "${llama_cpp_SOURCE_DIR}/src")
+target_link_libraries(cdjson-grammar-probe PRIVATE llama)
+set_target_properties(cdjson-grammar-probe PROPERTIES PREFIX "")
 """)
             # Update modified files in place so CMake can reuse the compiled checkout.
             files = {path.relative_to(assembled) for path in assembled.rglob("*") if path.is_file()}
@@ -80,7 +64,7 @@ set_target_properties(csjson-grammar-probe PROPERTIES PREFIX "")
                 check=True,
             )
             subprocess.run(
-                ["cmake", "--build", str(BUILD), "--target", "LFM3ngine-csjson", "--parallel", "4"],
+                ["cmake", "--build", str(BUILD), "--target", "LFM3ngine-engine", "--parallel", "4"],
                 check=True,
             )
         except subprocess.CalledProcessError as error:
@@ -89,16 +73,19 @@ set_target_properties(csjson-grammar-probe PROPERTIES PREFIX "")
             pending = Path(temp)
             module = pending / LIBRARY.name
             preference = pending / SOURCE_PATH.name
-            shutil.copyfile(BUILD / "native" / LIBRARY.name, module)
+            shutil.copyfile(BUILD / LIBRARY.name, module)
             preference.write_text(str(source))
             yield module
+            LIBRARY.parent.mkdir(exist_ok=True)
             module.replace(LIBRARY)
             preference.replace(SOURCE_PATH)
 
 
 def build(source: Path) -> Path:
-    with prepare_build(source):
-        pass
+    from .engine import Engine
+
+    with prepare_build(source) as module:
+        Engine(None, library=module)
     return LIBRARY
 
 

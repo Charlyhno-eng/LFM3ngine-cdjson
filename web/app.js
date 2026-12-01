@@ -44,7 +44,7 @@ async function loadEngine() {
     if (!engineSource.value) {
       engineSource.value = source;
     }
-    showEngineStatus(ready ? "Engine ready." : "Choose the local LFM3ngine source folder to build the extension.");
+    showEngineStatus(ready ? "Engine ready." : "Choose the local LFM3ngine source folder to build the engine.");
   } catch (error) {
     showEngineStatus(error.message, true);
   }
@@ -56,7 +56,7 @@ engineSettings.addEventListener("submit", async (event) => {
   engineSource.disabled = true;
   generate.disabled = true;
   engineSettings.setAttribute("aria-busy", "true");
-  showEngineStatus("Building the extension. The first build can take a few minutes.");
+  showEngineStatus("Building LFM3ngine. The first build can take a few minutes.");
 
   try {
     const response = await fetch("/api/engine", {

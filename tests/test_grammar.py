@@ -7,28 +7,29 @@ import random
 import subprocess
 import unittest
 
-from csjson.build import BUILD
-from csjson.grammar import json_grammar
+from cdjson.build import BUILD
+from cdjson.examples import EXAMPLES
+from cdjson.grammar import json_grammar
 
 
 class GrammarTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         if not (BUILD / "CMakeCache.txt").is_file():
-            raise RuntimeError("Run uv run python -m csjson.build before running the tests.")
-        subprocess.run(["cmake", "--build", str(BUILD), "--target", "csjson-grammar-probe"],
+            raise RuntimeError("Run uv run python -m cdjson.build before running the tests.")
+        subprocess.run(["cmake", "--build", str(BUILD), "--target", "cdjson-grammar-probe"],
                        check=True, stdout=subprocess.DEVNULL)
-        cls.lib = ctypes.CDLL(str(BUILD / "csjson-grammar-probe.so"))
-        cls.lib.csjson_grammar_accepts.argtypes = [
+        cls.lib = ctypes.CDLL(str(BUILD / "cdjson-grammar-probe.so"))
+        cls.lib.cdjson_grammar_accepts.argtypes = [
             ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t,
         ]
-        cls.lib.csjson_grammar_accepts.restype = ctypes.c_int
+        cls.lib.cdjson_grammar_accepts.restype = ctypes.c_int
 
     def assert_acceptance(self, grammar, examples, expected):
         for example in examples:
             with self.subTest(example=example):
                 chars = (ctypes.c_uint32 * len(example))(*map(ord, example))
-                result = self.lib.csjson_grammar_accepts(grammar, chars, len(example))
+                result = self.lib.cdjson_grammar_accepts(grammar, chars, len(example))
                 self.assertEqual(result, expected, "1 = accepted, 0 = rejected, -1 = invalid grammar")
 
     def check(self, schema, accepted, rejected):
@@ -115,8 +116,82 @@ class GrammarTests(unittest.TestCase):
     def test_unrestricted_subschema(self):
         self.check('{"type":"array","items":{}}',
                    ['[]', '[{},1,true,null,["é"]]'], ['{}', '[1,,2]', '[1] []'])
-        self.check('{"type":"object","properties":{"a":{}},"additionalProperties":true}',
+        self.check('{"type":"object","properties":{"a":{}},"additionalProperties":false}',
                    ['{}', '{"a": [{"b":null}]}'], ['{"b":1}', '{"a":}'])
+
+    def test_array_item_bounds(self):
+        for bounds, accepted_counts in [
+            ({}, range(5)),
+            ({"maxItems": 0}, [0]),
+            ({"maxItems": 1}, [0, 1]),
+            ({"minItems": 1, "maxItems": 1}, [1]),
+            ({"minItems": 2}, [2, 3, 4]),
+            ({"maxItems": 3}, [0, 1, 2, 3]),
+            ({"minItems": 2, "maxItems": 3}, [2, 3]),
+        ]:
+            with self.subTest(bounds=bounds):
+                schema = json.dumps({"type": "array", "items": {"type": "integer"}, **bounds})
+                grammar = json_grammar(schema).encode()
+                for count in range(5):
+                    self.assert_acceptance(grammar, [json.dumps(list(range(count)))],
+                                           int(count in accepted_counts))
+                self.assert_acceptance(grammar, ['["1",2]', '[1,2,]', 'null'], 0)
+
+        schema = '{"type":"array","items":{"type":"null"},"minItems":2000,"maxItems":2000}'
+        self.check(schema, [json.dumps([None] * 2000)],
+                   [json.dumps([None] * count) for count in (1999, 2001)])
+
+    def test_recipe_schema(self):
+        schema = next(example["schema"] for example in EXAMPLES if example["title"] == "Recipe")
+        original = json.loads(schema)
+        properties = original["properties"]
+        properties["servings"] = {"type": "integer"}
+        for key in ("minItems", "maxItems"):
+            del properties["ingredients"][key]
+        del properties["steps"]["minItems"]
+
+        recipe = {
+            "title": "Quick Lemon Pasta",
+            "servings": 2,
+            "ingredients": [
+                {"name": "Spaghetti", "quantity": "200 g"},
+                {"name": "Lemon Juice", "quantity": "30 ml"},
+                {"name": "Olive Oil", "quantity": "2 tbsp"},
+                {"name": "Grated Parmesan Cheese", "quantity": "30 g"},
+            ],
+            "steps": [
+                "Boil 200 g spaghetti in salted water until al dente, then drain.",
+                "While the pasta cooks, heat 2 tbsp olive oil in a pan and add 1 tbsp lemon juice, stirring to make a sauce.",
+                "Toss the cooked spaghetti with the lemon-olive-oil mixture, adding the remaining 20 ml lemon juice to taste.",
+                "Stir in 30 g grated parmesan cheese and serve immediately.",
+            ],
+        }
+        ingredients = recipe["ingredients"]
+        invalid_structure = [
+            {key: value for key, value in recipe.items() if key != omitted}
+            for omitted in recipe
+        ] + [
+            {**recipe, "title": 7},
+            {**recipe, "servings": "2"},
+            {**recipe, "extra": False},
+            {**recipe, "ingredients": None},
+            {**recipe, "ingredients": [{"name": "Spaghetti"}, *ingredients[1:]]},
+            {**recipe, "ingredients": [{**ingredients[0], "quantity": 200}, *ingredients[1:]]},
+            {**recipe, "ingredients": [{**ingredients[0], "extra": True}, *ingredients[1:]]},
+            {**recipe, "steps": "Serve immediately."},
+            {**recipe, "steps": [7]},
+        ]
+        allowed_by_original = [
+            {**recipe, "servings": 3},
+            {**recipe, "ingredients": []},
+            {**recipe, "ingredients": ingredients[:-1]},
+            {**recipe, "ingredients": ingredients + [ingredients[0]]},
+            {**recipe, "steps": []},
+        ]
+        self.check(json.dumps(original), map(json.dumps, [recipe, *allowed_by_original]),
+                   map(json.dumps, invalid_structure))
+        self.check(schema, [json.dumps(recipe)],
+                   map(json.dumps, [*invalid_structure, *allowed_by_original]))
 
     def test_random_json_and_malformed_mutations(self):
         rng = random.Random(351)
@@ -143,6 +218,10 @@ class SchemaValidationTests(unittest.TestCase):
             '{"type":"date"}', '{"type":"string","pattern":"x"}', '{"$ref":"#"}',
             '{"type":"number","minimum":0}', '{"type":"array","items":false}',
             '{"type":"array","items":[]}', '{"type":"object","properties":[]}',
+            '{"type":"array","minItems":-1}', '{"type":"array","maxItems":"2"}',
+            '{"type":"array","minItems":true}', '{"type":"array","maxItems":1.5}',
+            '{"type":"array","minItems":4,"maxItems":3}', '{"type":"array","maxItems":2001}',
+            '{"type":"object","additionalProperties":true}',
             '{"type":"object","required":"a"}', '{"type":"object","required":["a"]}',
             '{"type":"object","properties":{"1":{}},"required":[1]}',
             '{"type":"object","properties":{"a":{}},"required":["a","a"]}',

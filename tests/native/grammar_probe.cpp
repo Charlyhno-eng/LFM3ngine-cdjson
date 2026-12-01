@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <memory>
 
-extern "C" int csjson_grammar_accepts(const char * source, const uint32_t * text, size_t count) {
+extern "C" int cdjson_grammar_accepts(const char * source, const uint32_t * text, size_t count) {
     std::unique_ptr<llama_grammar, decltype(&llama_grammar_free_impl)> grammar(
         llama_grammar_init_impl(nullptr, source, "root", false, nullptr, 0, nullptr, 0),
         llama_grammar_free_impl);

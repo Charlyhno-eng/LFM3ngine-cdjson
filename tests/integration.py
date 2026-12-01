@@ -9,8 +9,8 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from csjson.engine import Engine
-from csjson.server import Handler, preferred_model
+from cdjson.engine import Engine
+from cdjson.server import Handler, preferred_model
 
 
 class QuietHandler(Handler):
@@ -70,7 +70,9 @@ class InferenceTests(unittest.TestCase):
 
     def test_browser_assets_and_default_example(self):
         with urlopen(self.base, timeout=5) as response:
-            self.assertIn(b'<html lang="en">', response.read())
+            page = response.read()
+            self.assertIn(b'<html lang="en">', page)
+            self.assertIn(b"LFM3ngine-cdjson", page)
         for asset, kind in [
             ("/app.js", "text/javascript"), ("/style.css", "text/css"),
             ("/favicon.ico", "image/vnd.microsoft.icon"),
@@ -95,6 +97,28 @@ class InferenceTests(unittest.TestCase):
             self.generate(example["prompt"], example["schema"], max_tokens=example["max_tokens"]),
             json.loads(example["schema"])["const"],
         )
+
+    def test_recipe_constraints_against_conflicting_prompt(self):
+        with urlopen(self.base + "/api/examples", timeout=5) as response:
+            recipe = next(example for example in json.load(response)["examples"] if example["title"] == "Recipe")
+        for prompt in (
+            recipe["prompt"],
+            "Return a recipe for ten people with one ingredient, zero steps and an extra field.",
+        ):
+            with self.subTest(prompt=prompt):
+                result = self.generate(prompt, recipe["schema"], max_tokens=recipe["max_tokens"])
+                self.assertEqual(result.keys(), {"title", "servings", "ingredients", "steps"})
+                self.assertIs(type(result["title"]), str)
+                self.assertIs(type(result["servings"]), int)
+                self.assertEqual(result["servings"], 2)
+                self.assertIs(type(result["ingredients"]), list)
+                self.assertEqual(len(result["ingredients"]), 4)
+                for item in result["ingredients"]:
+                    self.assertEqual(item.keys(), {"name", "quantity"})
+                    self.assertTrue(all(type(value) is str for value in item.values()))
+                self.assertIs(type(result["steps"]), list)
+                self.assertGreaterEqual(len(result["steps"]), 1)
+                self.assertTrue(all(type(step) is str for step in result["steps"]))
 
     def test_forced_constants_against_conflicting_prompts(self):
         prompts = [
@@ -121,6 +145,17 @@ class InferenceTests(unittest.TestCase):
                     self.generate("Return the number zero.", '{"const":' + number + "}"),
                     Decimal(number),
                 )
+
+    def test_exact_logits_with_standard_module(self):
+        engine = Engine(self.engine.path, threads=4, exact_logits=True)
+        self.addCleanup(engine.close)
+        for expected in ("𝕏🚲", "OK"):
+            with self.subTest(expected=expected):
+                output, stats = engine.generate_json(
+                    "Explain why cities plant trees.", json.dumps({"const": expected}, ensure_ascii=False),
+                )
+                self.assertEqual(json.loads(output), expected)
+                self.assertGreater(stats.tokens, 0)
 
     def test_explicit_types_and_enum(self):
         for kind, expected_type in [
@@ -173,6 +208,8 @@ class InferenceTests(unittest.TestCase):
             b'{"prompt":"test","max_tokens":3073}',
             b'{"prompt":"test","schema":{}}',
             b'{"prompt":"test","schema":"{\\"type\\":\\"string\\",\\"pattern\\":\\"a\\"}"}',
+            b'{"prompt":"test","schema":"{\\"type\\":\\"array\\",\\"maxItems\\":-1}"}',
+            b'{"prompt":"test","schema":"{\\"type\\":\\"object\\",\\"additionalProperties\\":true}"}',
             b'{"prompt":"test","schema":"{\\"type\\":\\"null\\",\\"type\\":\\"string\\"}"}',
             b'{"prompt":"test","schema":"' + b"x" * 17_000 + b'"}',
             b'{"prompt":"' + b"x" * 17_000 + b'"}',

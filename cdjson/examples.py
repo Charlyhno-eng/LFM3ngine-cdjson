@@ -5,8 +5,8 @@ import json
 from .engine import DEFAULT_MAX_TOKENS, MAX_TOKENS
 
 
-def array(items):
-    return {"type": "array", "items": schema(items)}
+def array(items, **bounds):
+    return {"type": "array", "items": schema(items), **bounds}
 
 
 def schema(value):
@@ -71,9 +71,12 @@ EXAMPLES = [
                                                 rain_percent="integer", summary="string"))),
     ),
     example(
-        "Recipe", "Medium", "Write a quick lemon pasta recipe for two people with four ingredients.",
-        record(title="string", servings="integer",
-               ingredients=array(record(name="string", quantity="string")), steps=array("string")),
+        "Recipe", "Medium",
+        "Write a quick lemon pasta recipe for two people with four ingredients. "
+        "Use each listed ingredient and keep the quantities in the steps consistent with the ingredient list.",
+        record(title="string", servings={"const": 2},
+               ingredients=array(record(name="string", quantity="string"), minItems=4, maxItems=4),
+               steps=array("string", minItems=1)),
     ),
     example(
         "Reading list", "Medium", "Recommend four classic science fiction novels and give a one-sentence reason for each.",

@@ -1,4 +1,4 @@
-"""Reusable Python bindings for the local LFM3ngine extension."""
+"""Reusable Python bindings for the standard LFM3ngine module."""
 
 import ctypes as c
 import os
@@ -10,7 +10,20 @@ from .grammar import json_grammar, parse_json
 
 DEFAULT_MAX_TOKENS = 1024
 MAX_TOKENS = 3072
-BUILD_REQUIRED = "Select an LFM3ngine checkout or build the extension with python -m csjson.build."
+BUILD_REQUIRED = "Select an LFM3ngine checkout or build the module with python -m cdjson.build."
+MINI_DONE = 0
+
+
+class Options(c.Structure):
+    _fields_ = [
+        ("model_path", c.c_char_p),
+        ("threads", c.c_int),
+        ("context", c.c_int),
+        ("max_tokens", c.c_int),
+        ("seed", c.c_uint32),
+        ("greedy", c.c_bool),
+        ("quiet_backend", c.c_bool),
+    ]
 
 
 class Stats(c.Structure):
@@ -22,6 +35,36 @@ class Stats(c.Structure):
 
 
 Output = c.CFUNCTYPE(None, c.c_void_p, c.c_size_t, Stats, c.c_void_p)
+
+
+class Result(c.Structure):
+    _fields_ = [
+        ("status", c.c_int),
+        ("stats", Stats),
+        ("context_reset", c.c_bool),
+        ("error", c.c_char_p),
+    ]
+
+
+# Mirror engine.h and app/engine_module.h from the Linux C module.
+class EngineApi(c.Structure):
+    _fields_ = [
+        ("open", c.CFUNCTYPE(c.c_void_p, c.POINTER(Options), c.POINTER(c.c_bool), c.POINTER(c.c_char_p))),
+        ("close", c.CFUNCTYPE(None, c.c_void_p)),
+        ("reset", c.CFUNCTYPE(None, c.c_void_p)),
+        ("status", c.c_void_p),
+        ("generate", c.c_void_p),
+    ]
+
+
+class EngineApiV4(c.Structure):
+    _fields_ = [
+        ("base", EngineApi),
+        ("generate_grammar", c.CFUNCTYPE(
+            Result, c.c_void_p, c.c_char_p, c.c_char_p, c.c_int, c.c_bool,
+            c.POINTER(c.c_bool), Output, c.c_void_p,
+        )),
+    ]
 
 
 class Engine:
@@ -36,16 +79,10 @@ class Engine:
         if not library.is_file():
             raise RuntimeError(BUILD_REQUIRED)
         self.lib = c.CDLL(str(library))
-        if not hasattr(self.lib, "csjson_open_with_options"):
-            raise RuntimeError(BUILD_REQUIRED)
-        self.lib.csjson_open_with_options.argtypes = [c.c_char_p, c.c_int, c.c_bool, c.POINTER(c.c_char_p)]
-        self.lib.csjson_open_with_options.restype = c.c_void_p
-        self.lib.csjson_close.argtypes = [c.c_void_p]
-        self.lib.csjson_close.restype = None
-        self.lib.csjson_generate_with_limit.argtypes = [
-            c.c_void_p, c.c_char_p, c.c_char_p, c.c_int, Output,
-        ]
-        self.lib.csjson_generate_with_limit.restype = c.c_char_p
+        try:
+            self.api = EngineApiV4.in_dll(self.lib, "mini_engine_api_v4")
+        except ValueError as error:
+            raise RuntimeError("Use an LFM3ngine checkout that exports mini_engine_api_v4 (d996790 or later).") from error
 
     def generate_json(self, prompt: str, schema: str = "", *, max_tokens: int = DEFAULT_MAX_TOKENS):
         """Generate JSON from schema text and return its original text and native statistics."""
@@ -69,35 +106,39 @@ class Engine:
     def generate(self, prompt, grammar, *, max_tokens=DEFAULT_MAX_TOKENS):
         if type(max_tokens) is not int or not 1 <= max_tokens <= MAX_TOKENS:
             raise ValueError(f"max_tokens must be an integer between 1 and {MAX_TOKENS}.")
+        cancel = c.c_bool(False)
         with self.lock:
             if self.handle is None:
                 if self.path is None:
                     raise RuntimeError("Set the GGUF path in LFM3ngine or start the server with --model or MINI_MODEL.")
                 error = c.c_char_p()
-                self.handle = self.lib.csjson_open_with_options(
-                    os.fsencode(self.path), self.threads, self.exact_logits, c.byref(error),
+                options = Options(
+                    model_path=os.fsencode(self.path), threads=self.threads,
+                    context=8192, max_tokens=MAX_TOKENS, greedy=True,
                 )
+                self.handle = self.api.base.open(c.byref(options), c.byref(cancel), c.byref(error))
                 if self.handle is None:
                     raise RuntimeError(error.value.decode())
 
             chunks = bytearray()
-            stats = Stats()
 
             @Output
-            def receive(piece, length, token_stats, _data):
-                nonlocal stats
+            def receive(piece, length, _stats, _data):
                 chunks.extend(c.string_at(piece, length))
-                stats = token_stats
 
-            error = self.lib.csjson_generate_with_limit(
-                self.handle, prompt.encode(), grammar.encode(), max_tokens, receive,
+            self.api.base.reset(self.handle)
+            result = self.api.generate_grammar(
+                self.handle, prompt.encode(), grammar.encode(), max_tokens,
+                self.exact_logits, c.byref(cancel), receive, None,
             )
-            if error is not None:
-                raise RuntimeError(error.decode())
-            return chunks.decode(), stats
+            if result.error is not None:
+                raise RuntimeError(result.error.decode())
+            if result.status != MINI_DONE:
+                raise RuntimeError("Generation reached its token limit before completing the JSON.")
+            return chunks.decode(), result.stats
 
     def close(self):
         with self.lock:
             if self.handle is not None:
-                self.lib.csjson_close(self.handle)
+                self.api.base.close(self.handle)
                 self.handle = None
