@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101019">
+  <title>JSON Playground · LFM3ngine</title>
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell brand">
+      <img src="/favicon.ico" alt="" width="28" height="28">
+      <span>LFM3ngine</span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <h1>JSON Playground</h1>
+    <form class="panel engine-settings" id="engine-settings">
+      <div class="field">
+        <label for="engine-source">LFM3ngine checkout</label>
+        <div class="engine-controls">
+          <input id="engine-source" type="text" placeholder="/path/to/LFM3ngine" required
+                 autocomplete="off" spellcheck="false" aria-describedby="engine-status">
+          <button class="secondary" id="apply-engine" type="submit">Use checkout</button>
+        </div>
+      </div>
+      <p role="status" id="engine-status"></p>
+    </form>
+    <div class="workspace">
+      <form class="panel" id="generation">
+        <div class="panel-header"><h2>Input</h2></div>
+        <div class="fields">
+          <div class="field">
+            <label for="example">Example</label>
+            <select id="example" disabled>
+              <option value="">Loading examples…</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="prompt">Prompt</label>
+            <textarea id="prompt" rows="3" placeholder="Describe the JSON you want to generate." required></textarea>
+          </div>
+          <div class="field">
+            <label for="schema">JSON Schema <span>Optional</span></label>
+            <textarea id="schema" rows="10" placeholder="Leave blank for free-form JSON." spellcheck="false" autocapitalize="off"></textarea>
+          </div>
+        </div>
+        <div class="panel-footer">
+          <button id="generate" class="primary" type="submit">Generate JSON</button>
+        </div>
+      </form>
+
+      <section class="panel output" aria-labelledby="result-title">
+        <div class="panel-header">
+          <h2 id="result-title">Output</h2>
+          <button type="button" class="secondary" id="copy" disabled>Copy JSON</button>
+        </div>
+        <div class="output-body">
+          <div class="empty-state" id="empty">
+            <span aria-hidden="true">{ }</span>
+            <p>Generated JSON will appear here.</p>
+          </div>
+          <pre id="result-view" aria-label="Generated JSON" tabindex="0" hidden><code id="result"></code></pre>
+        </div>
+        <dl class="metrics" aria-label="Generation metrics">
+          <div><dt><abbr title="Time to first token">TTFT</abbr></dt><dd id="ttft">—</dd></div>
+          <div><dt>Tokens / sec</dt><dd id="rate">—</dd></div>
+          <div><dt>Output tokens</dt><dd id="tokens">—</dd></div>
+          <div><dt>Total time</dt><dd id="elapsed">—</dd></div>
+        </dl>
+        <p role="status" id="status">Ready to generate.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
