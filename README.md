@@ -1,4 +1,4 @@
-# LFM3ngine-cdjson
+# Constrained decoding module
 
 A local playground and reusable Python module for generating JSON with LFM3ngine. Use a prompt alone for free-form JSON, or add a JSON Schema to constrain the output.
 
